@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CAPSULA-AZUAGA-01 · Cerebro Autónomo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:#060b11;overflow-x:hidden}
+  body{font-family:'Space Grotesk',sans-serif;color:#cdd9e3}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:#1a2a38;border-radius:4px}
+  ::-webkit-scrollbar-track{background:transparent}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  @keyframes blink{0%,100%{opacity:1}50%{opacity:.35}}
+
+  .shell{min-height:100vh;background:radial-gradient(130% 90% at 50% -15%,#0b1a26 0%,#060b11 58%)}
+
+  /* HEADER */
+  .hdr{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:16px;
+       padding:12px 16px;background:rgba(6,11,17,.86);backdrop-filter:blur(8px);
+       border-bottom:1px solid #14202c;flex-wrap:wrap}
+  .hdr-id{display:flex;align-items:center;gap:14px;min-width:0;flex:1 1 240px}
+  .hdr-mode{display:flex;align-items:center;gap:10px;flex:none}
+  .hdr-stats{display:flex;align-items:center;gap:18px;flex:none;flex-wrap:wrap}
+
+  /* BODY LAYOUT */
+  .body{display:grid;grid-template-columns:minmax(0,1fr) 372px;gap:14px;
+        padding:14px 16px;align-items:start}
+  .leftcol,.rightcol{min-width:0;display:flex;flex-direction:column;gap:14px}
+  .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px}
+  .nodegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+  .pulsegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px}
+
+  @media (max-width:980px){
+    .body{grid-template-columns:minmax(0,1fr)}
+  }
+  @media (max-width:560px){
+    .hdr{padding:10px 12px;gap:12px}
+    .body{padding:12px;gap:12px}
+    .hdr-stats{gap:14px}
+  }
+
+  /* CHAOS CONSOLE */
+  .chaos{position:sticky;bottom:0;z-index:20;display:flex;align-items:center;gap:14px;
+         padding:12px 16px;background:rgba(6,11,17,.92);backdrop-filter:blur(8px);
+         border-top:1px solid #14202c;flex-wrap:wrap}
+  .chaos-btns{display:flex;gap:9px;flex-wrap:wrap;flex:1}
+
+  .card{background:#0b1119;border:1px solid #14202c;border-radius:4px}
+  button{font-family:'Space Grotesk',sans-serif}
+</style>
+</head>
+<body>
+<div class="shell"><div id="app"></div></div>
+
+<script>
+/* ====================== STATE ====================== */
+const S = {
+  t:0, now:Date.now(),
+  presExt:220.4, presInt:1.02,
+  tempAgua:4.1, tempInt:38.7,
+  humedad:0.8, o2:5.0, n2:99.4, salinidad:35.1,
+  vibAmp:0.02, vibFreq:12.5, ruido:38.2,
+  volt:48.2, consumo:1840, carga:92,
+  latencia:142, perdida:0, lastAck:Date.now(),
+  firmaOK:true,
+  inj:{pressure:false, drilling:false, conn:false, atmos:false},
+  dms:{state:"OK", grace:0, backoff:0, missed:0},
+  anom:{pressure:false, vibration:false, atmosphere:false},
+  corrSustain:0,
+  shred:{state:"DISARMED", countdown:0},
+  quorum:{active:false, sigs:0, need:2, of:3, scope:"—", token:"—", expires:0, used:false},
+  nodes:[
+    {id:"nodo-01", estado:"OK", cpu:67, temp:71, attest:"VERIFICADA"},
+    {id:"nodo-02", estado:"OK", cpu:54, temp:69, attest:"VERIFICADA"},
+    {id:"nodo-03", estado:"OK", cpu:38, temp:64, attest:"VERIFICADA"},
+    {id:"nodo-04", estado:"STANDBY", cpu:4, temp:52, attest:"PENDIENTE"}
+  ],
+  histTemp:[], spectrum:new Array(40).fill(2),
+  log:[]
+};
+
+/* ====================== HELPERS ====================== */
+function rnd(a,b){ return a + Math.random()*(b-a); }
+function clampG(v,a,b){ return Math.max(a, Math.min(b, v)); }
+function logG(sev,msg){
+  const time = new Date().toISOString().slice(11,23);
+  S.log = [{time,sev,msg,k:S.t+"|"+Math.random()}, ...S.log].slice(0,50);
+}
+
+/* ====================== HANDLERS ====================== */
+function injPressure(){ S.inj.pressure = !S.inj.pressure; render(); }
+function injDrilling(){ S.inj.drilling = !S.inj.drilling; render(); }
+function injAtmos(){ S.inj.atmos = !S.inj.atmos; render(); }
+function injConn(){ S.inj.conn = !S.inj.conn; render(); }
+
+function reqQuorum(){
+  const tok = "0x" + Math.floor(Math.random()*0xfffff).toString(16).padStart(5,"0");
+  S.quorum = {active:true, sigs:0, need:2, of:3, scope:"defensa-critica", token:tok, expires:Date.now()+30000, used:false};
+  logG("info","token de mantenimiento emitido "+tok+" · alcance defensa-critica · expira 30s");
+  render();
+}
+function addSig(){
+  const q = S.quorum;
+  if(!q.active || q.used){ render(); return; }
+  const after = Math.min(q.sigs+1, q.of);
+  S.quorum = {...q, sigs:after};
+  if(after >= q.need) logG("ok","quórum alcanzado ("+after+" de "+q.of+") · disparador shred desactivable");
+  else logG("info","firma "+after+" de "+q.of+" registrada");
+  render();
+}
+function resetAll(){
+  logG("ok","simulación reiniciada · estado nominal restaurado");
+  S.inj = {pressure:false, drilling:false, conn:false, atmos:false};
+  S.anom = {pressure:false, vibration:false, atmosphere:false};
+  S.dms = {state:"OK", grace:0, backoff:0, missed:0};
+  S.corrSustain = 0;
+  S.shred = {state:"DISARMED", countdown:0};
+  S.quorum = {active:false, sigs:0, need:2, of:3, scope:"—", token:"—", expires:0, used:false};
+  S.presExt=220.4; S.vibAmp=0.02; S.vibFreq=12.5; S.humedad=0.8; S.o2=5.0;
+  S.latencia=142; S.perdida=0;
+  S.nodes=[
+    {id:"nodo-01", estado:"OK", cpu:67, temp:71, attest:"VERIFICADA"},
+    {id:"nodo-02", estado:"OK", cpu:54, temp:69, attest:"VERIFICADA"},
+    {id:"nodo-03", estado:"OK", cpu:38, temp:64, attest:"VERIFICADA"},
+    {id:"nodo-04", estado:"STANDBY", cpu:4, temp:52, attest:"PENDIENTE"}
+  ];
+  render();
+}
+
+/* ====================== SIMULATION TICK ====================== */
+function tick(){
+  const logs = [];
+  const log = (sev,msg)=>logs.push({sev,msg});
+  const s = S;
+  const clamp = clampG;
+  const jit = (v,amp)=>v + (Math.random()-0.5)*amp;
+  const t = s.t + 1;
+  const now = Date.now();
+  const inj = s.inj;
+  let { presExt, presInt, tempAgua, tempInt, humedad, o2, n2, salinidad,
+        vibAmp, vibFreq, ruido, volt, consumo, carga, latencia, perdida, lastAck } = s;
+  const dms = {...s.dms};
+  const anom = {...s.anom};
+  const shred = {...s.shred};
+  let quorum = {...s.quorum};
+
+  // baseline drift
+  consumo = clamp(jit(1840,50), 1500, 2300);
+  tempInt = clamp(jit(38.4,0.3) + (consumo-1840)/5000, 30, 56);
+  tempAgua = jit(4.1,0.06);
+  salinidad = Math.round(jit(35.1,0.05)*10)/10;
+  n2 = Math.round(jit(99.4,0.05)*10)/10;
+  ruido = Math.round(jit(38.2,0.6)*10)/10;
+  volt = clamp(jit(48.2,0.05), 46, 49);
+  carga = clamp(s.carga + (volt>48.1 ? 0.03 : -0.06), 55, 100);
+  presInt = Math.round(jit(1.02,0.012)*100)/100;
+
+  // PRESSURE
+  if(inj.pressure){ presExt = clamp(presExt + rnd(3,7), 220, 296); }
+  else { presExt = presExt>221 ? presExt - rnd(3,6) : jit(220.4,0.4); }
+  const presPrev = anom.pressure;
+  if(presExt>248){ anom.pressure=true; } else if(presExt<236){ anom.pressure=false; }
+  if(anom.pressure && !presPrev){ log("warn","presión externa "+presExt.toFixed(0)+" bar — desviación de integridad estructural"); }
+  if(!anom.pressure && presPrev){ log("info","presión externa normalizada"); }
+
+  // VIBRATION (frequency domain)
+  if(inj.drilling){ vibAmp = clamp(vibAmp + rnd(0.06,0.12), 0.02, 1.0); vibFreq = 940 + Math.random()*60; }
+  else { vibAmp = vibAmp>0.05 ? vibAmp - rnd(0.05,0.1) : Math.max(0.005, jit(0.02,0.012)); vibFreq = vibAmp>0.3 ? vibFreq : jit(12.5,1.6); }
+  const vibPrev = anom.vibration;
+  if(vibAmp>0.45 && vibFreq>200){ anom.vibration=true; } else if(vibAmp<0.25 || vibFreq<150){ anom.vibration=false; }
+  if(anom.vibration && !vibPrev){ log("warn","firma de vibración en banda perforación ("+vibFreq.toFixed(0)+" Hz) — patrón de sabotaje"); }
+  if(!anom.vibration && vibPrev){ log("info","vibración: sólo sismicidad de fondo (<20 Hz)"); }
+
+  // spectrum
+  const spectrum = new Array(40).fill(0).map((_,i)=>{
+    const fr = (i/39)*1500;
+    let v = Math.random()*5;
+    v += 17 * Math.exp(-Math.pow((fr-12)/38,2));
+    if(vibAmp>0.08){ v += vibAmp*92*Math.exp(-Math.pow((fr-vibFreq)/42,2)); }
+    return v;
+  });
+
+  // ATMOSPHERE
+  if(inj.atmos){ humedad = clamp(humedad + rnd(2,5), 0.8, 62); o2 = clamp(o2 + rnd(0.3,0.8), 5, 32); }
+  else { humedad = humedad>1.2 ? humedad - rnd(2,4) : jit(0.8,0.06); o2 = o2>5.3 ? o2 - rnd(0.3,0.6) : jit(5,0.12); }
+  humedad = Math.max(0.3, humedad); o2 = Math.max(4.4, o2);
+  const atmPrev = anom.atmosphere;
+  if(humedad>18){ anom.atmosphere=true; } else if(humedad<8){ anom.atmosphere=false; }
+  if(anom.atmosphere && !atmPrev){ log("warn","humedad interna "+humedad.toFixed(0)+"% — posible ingreso de agua"); }
+  if(!anom.atmosphere && atmPrev){ log("info","atmósfera interna estabilizada"); }
+
+  // SURFACE PULSE / DEAD-MAN SWITCH
+  if(inj.conn){
+    dms.missed = dms.missed + 1;
+    latencia = clamp(latencia + rnd(40,110), 142, 4200);
+    perdida = clamp(perdida + rnd(8,18), 0, 100);
+    if(dms.state==="OK"){ dms.state="GRACIA"; dms.grace=6; log("info","pulso_superficie ausente — ventana de gracia abierta (no se asume ataque)"); }
+    else if(dms.state==="GRACIA"){ dms.grace = dms.grace-1; if(dms.grace<=0){ dms.state="BACKOFF"; dms.backoff=1; log("warn","ventana de gracia agotada — backoff progresivo 1x"); } }
+    else if(dms.state==="BACKOFF"){ dms.backoff = dms.backoff+1; if(dms.backoff===3){ log("warn","backoff progresivo 3x — reintentos espaciados"); } if(dms.backoff>=5){ dms.state="AUTONOMO"; log("crit","sin reconexión — MODO AUTÓNOMO. pérdida de señal ≠ sabotaje: no se escala a defensa"); } }
+  } else {
+    if(dms.state!=="OK"){ log("ok","pulso_superficie restablecido — handshake reanudado"); lastAck=now; }
+    dms.state="OK"; dms.grace=0; dms.backoff=0; dms.missed=0;
+    latencia = latencia>142 ? latencia - rnd(50,140) : jit(142,12);
+    perdida = perdida>0 ? Math.max(0, perdida - rnd(12,28)) : 0;
+    lastAck = now;
+  }
+  latencia = clamp(latencia, 92, 4200);
+
+  // packet signature
+  let firmaOK = true;
+  if((anom.pressure || anom.vibration) && Math.random()<0.14){ firmaOK=false; log("crit","firma_paquete inválida — trama inyectada RECHAZADA"); }
+
+  // CORRELATION before crypto-shred
+  const signals = [anom.pressure, anom.vibration, anom.atmosphere].filter(Boolean).length;
+  let corrSustain = s.corrSustain;
+  if(signals>=2){ corrSustain = Math.min(corrSustain+1, 4); } else { corrSustain = Math.max(corrSustain-1, 0); }
+  const quorumDisarms = quorum.active && quorum.sigs>=quorum.need && now<quorum.expires && quorum.scope==="defensa-critica" && !quorum.used;
+
+  if(shred.state==="DISARMED"){
+    if(corrSustain>=3 && quorumDisarms){ log("ok","correlación detectada — disparador shred DESACTIVADO por quórum (alcance defensa-critica)"); }
+    else if(corrSustain>=3){ shred.state="ARMADO"; shred.countdown=10; log("crit","CORRELACIÓN MULTI-SENSOR ("+signals+" señales independientes) — crypto-shredding ARMADO"); }
+  } else if(shred.state==="ARMADO"){
+    if(quorumDisarms){ shred.state="DISARMED"; shred.countdown=0; quorum={...quorum, used:true}; log("ok","crypto-shredding DESARMADO por autorización de quórum · token consumido"); }
+    else if(signals<2 && corrSustain<=0){ shred.state="DISARMED"; shred.countdown=0; log("ok","correlación disuelta (histéresis) — crypto-shredding DESARMADO"); }
+    else if(signals>=2){ shred.countdown = shred.countdown-1; if(shred.countdown<=0){ shred.state="EJECUTADO"; log("crit","⚠ CRYPTO-SHREDDING EJECUTADO — claves maestras a cero (irreversible · fail-deadly)"); } }
+  }
+
+  // quorum expiry / single-use cleanup
+  if(quorum.active && now>=quorum.expires && !quorum.used){ log("warn","token de mantenimiento expirado (anti-replay)"); quorum={active:false, sigs:0, need:2, of:3, scope:"—", token:"—", expires:0, used:false}; }
+  if(quorum.used && now>=quorum.expires){ quorum={active:false, sigs:0, need:2, of:3, scope:"—", token:"—", expires:0, used:false}; }
+
+  // NODES + self-healing with attestation
+  let nodes = s.nodes.map(nd=>({...nd,
+    cpu: clamp(Math.round(nd.cpu + (Math.random()-0.5)*7), nd.estado==="AISLADO"?0:2, 99),
+    temp: clamp(Math.round(nd.temp + (Math.random()-0.5)*2), 45, 92)
+  }));
+  const VID=1, HID=3;
+  if(anom.vibration){
+    if(nodes[VID].estado==="OK"){ nodes[VID]={...nodes[VID], estado:"DEGRADADO"}; log("warn","nodo-02 degradado por vibración estructural"); }
+    if(nodes[HID].attest==="PENDIENTE" && nodes[VID].estado==="DEGRADADO"){ nodes[HID]={...nodes[HID], attest:"VERIFICANDO"}; log("info","self-healing: atestando integridad de nodo-04 (hash binarios/config)…"); }
+  }
+  if(nodes[HID].attest==="VERIFICANDO" && Math.random()<0.5){ nodes[HID]={...nodes[HID], attest:"VERIFICADA"}; log("ok","nodo-04 atestación OK — apto para recibir carga"); }
+  if(nodes[VID].estado==="DEGRADADO" && nodes[HID].attest==="VERIFICADA" && nodes[HID].estado==="STANDBY"){
+    const moved = nodes[VID].cpu;
+    nodes[VID]={...nodes[VID], estado:"AISLADO", cpu:0};
+    nodes[HID]={...nodes[HID], estado:"OK", cpu:Math.max(40, moved)};
+    log("ok","self-healing: carga migrada nodo-02 → nodo-04 (post-atestación)");
+  }
+
+  const histTemp = [...s.histTemp, tempInt].slice(-48);
+  const stamped = logs.map((l,i)=>({ time:new Date().toISOString().slice(11,23), sev:l.sev, msg:l.msg, k:t+"|"+i+"|"+Math.random() }));
+
+  Object.assign(S, {
+    t, now, presExt, presInt, tempAgua, tempInt, humedad, o2, n2, salinidad,
+    vibAmp, vibFreq, ruido, volt, consumo, carga, latencia, perdida, lastAck, firmaOK,
+    dms, anom, shred, quorum, corrSustain, spectrum, nodes, histTemp,
+    log: [...stamped, ...s.log].slice(0,50)
+  });
+  render();
+}
+
+/* ====================== DERIVED VALUES ====================== */
+function renderVals(){
+  const s = S;
+  const OK="#46e08f", WARN="#e8b24a", CRIT="#f0584f", CYAN="#46d6e6", MUT="#6b8499", TXT="#cdd9e3", IDLE="#26384a";
+  const f = (n,d)=>Number(n).toFixed(d);
+  const clamp = clampG;
+  const hexA = (hex,a)=>hex+a;
+
+  const signals = [s.anom.pressure, s.anom.vibration, s.anom.atmosphere].filter(Boolean).length;
+  let mode="NORMAL", modeColor=OK, modeDesc="Todos los subsistemas dentro de parámetros. Telemetría autenticada y verificada.";
+  if(s.shred.state==="EJECUTADO"){ mode="SHRED"; modeColor=CRIT; modeDesc="Crypto-shredding ejecutado. Claves maestras destruidas (irreversible)."; }
+  else if(s.shred.state==="ARMADO"){ mode="DEFENSA"; modeColor=CRIT; modeDesc="Correlación multi-sensor confirmada. Crypto-shredding armado — cuenta atrás activa."; }
+  else if(signals>=1){ mode="VIGILANCIA"; modeColor=WARN; modeDesc="Anomalía aislada detectada. Insuficiente para escalar: se requiere correlación de ≥2 señales."; }
+  else if(s.dms.state!=="OK"){ mode="DEGRADADO"; modeColor=CYAN; modeDesc="Sin pulso de superficie. Operando en modo autónomo — no se interpreta como ataque."; }
+  const modeBg = mode==="NORMAL" ? "#0b1119" : hexA(modeColor,"14");
+  const modeBorder = mode==="NORMAL" ? "#14202c" : hexA(modeColor,"55");
+  const modeAnim = (mode==="DEFENSA"||mode==="SHRED") ? "blink 1s infinite" : "pulse 2.6s infinite";
+
+  const drilling = s.anom.vibration;
+  const vibBand = drilling ? "PERFORACIÓN" : "SÍSMICA";
+  const vibColor = drilling ? CRIT : CYAN;
+  const vibBg = drilling ? hexA(CRIT,"16") : hexA(CYAN,"12");
+  const vibBorder = drilling ? hexA(CRIT,"55") : hexA(CYAN,"44");
+
+  const spectrumBars = s.spectrum.map((v,i)=>{
+    const fr = (i/39)*1500;
+    const hot = s.vibAmp>0.4 && Math.abs(fr-s.vibFreq)<90;
+    const seis = fr<45;
+    const color = hot ? CRIT : (seis ? "#2f6f7d" : "#1d3543");
+    return { h: clamp(v/92*100, 1.5, 100), color, k:"b"+i };
+  });
+
+  const pts = (arr,min,max)=>{ if(!arr.length) return ""; const w=140,h=36; return arr.map((v,i)=>{ const x=(i/Math.max(arr.length-1,1))*w; const y=clamp(h-((v-min)/(max-min))*h, 0, h); return f(x,1)+","+f(y,1); }).join(" "); };
+
+  const dmsMap = { OK:["NOMINAL",OK], GRACIA:["VENTANA GRACIA",WARN], BACKOFF:["BACKOFF",WARN], AUTONOMO:["AUTÓNOMO",CYAN] };
+  const dmsLabel = dmsMap[s.dms.state][0], dmsColor = dmsMap[s.dms.state][1];
+  const dmsBg = s.dms.state==="OK" ? "#0b1119" : hexA(dmsColor,"14");
+  const dmsBorder = s.dms.state==="OK" ? "#1a2a38" : hexA(dmsColor,"55");
+  const gracePct = s.dms.state==="GRACIA" ? clamp(s.dms.grace/6*100,0,100) : (s.dms.state==="OK"?0:100);
+  const backoffLabel = s.dms.backoff>0 ? s.dms.backoff+"x" : "—";
+  const pulseColor = s.perdida>30 ? CRIT : (s.perdida>0 ? WARN : OK);
+
+  const estC = { OK:OK, STANDBY:MUT, DEGRADADO:WARN, AISLADO:CRIT };
+  const atC = { VERIFICADA:OK, VERIFICANDO:CYAN, PENDIENTE:MUT, FALLIDA:CRIT };
+  const nodes = s.nodes.map(n=>({
+    id:n.id, estado:n.estado, attest:n.attest, cpu:n.cpu, temp:n.temp,
+    estadoColor: estC[n.estado] || MUT,
+    cpuColor: n.cpu>85 ? CRIT : (n.cpu>70 ? WARN : OK),
+    attestColor: atC[n.attest] || MUT,
+    cardBorder: n.estado==="AISLADO" ? hexA(CRIT,"44") : (n.estado==="DEGRADADO" ? hexA(WARN,"44") : "#14202c"),
+    k:n.id
+  }));
+  const isolated = s.nodes.some(n=>n.estado==="AISLADO");
+  const healing = s.nodes.some(n=>n.attest==="VERIFICANDO");
+  const healingMsg = isolated ? "carga migrada · nodo-02 aislado" : (healing ? "atestando destino…" : "topología estable");
+  const healColor = isolated ? OK : (healing ? CYAN : MUT);
+
+  const sigColor = (on)=> on ? WARN : IDLE;
+  const sigState = (on)=> on ? "ACTIVA" : "idle";
+  const corrCountColor = signals>=2 ? CRIT : (signals===1 ? WARN : MUT);
+
+  const cell = (active,color)=> active ? {c:color, b:hexA(color,"66"), bg:hexA(color,"1a")} : {c:"#3a4d5c", b:"#1a2a38", bg:"transparent"};
+  const c0 = cell(s.shred.state==="DISARMED", OK);
+  const c1 = cell(s.shred.state==="ARMADO", CRIT);
+  const c2 = cell(s.shred.state==="EJECUTADO", CRIT);
+  let shredColor=OK, shredSubtitle="sin disparador", shredCountdownStr="—", shredCardBg="#0b1119", shredBorder="#14202c";
+  if(s.shred.state==="ARMADO"){ shredColor=CRIT; shredSubtitle="cuenta atrás a borrado"; shredCountdownStr="T-"+Math.max(0,s.shred.countdown)+"s"; shredCardBg=hexA(CRIT,"10"); shredBorder=hexA(CRIT,"55"); }
+  else if(s.shred.state==="EJECUTADO"){ shredColor=CRIT; shredSubtitle="claves destruidas"; shredCountdownStr="ZEROED"; shredCardBg=hexA(CRIT,"1c"); shredBorder=hexA(CRIT,"77"); }
+
+  const q = s.quorum;
+  const qcell = (filled)=> filled ? {c:CYAN, b:hexA(CYAN,"66"), bg:hexA(CYAN,"16")} : {c:"#3a4d5c", b:"#1a2a38", bg:"transparent"};
+  const q1=qcell(q.sigs>=1), q2=qcell(q.sigs>=2), q3=qcell(q.sigs>=3);
+  const quorumStatus = q.used ? "CONSUMIDO" : (q.active ? (q.sigs>=q.need ? "AUTORIZADO" : "PENDIENTE") : "INACTIVO");
+  const quorumStatusColor = q.used ? MUT : (q.active ? (q.sigs>=q.need ? OK : WARN) : MUT);
+  const expSec = q.active && !q.used ? Math.max(0, Math.round((q.expires - s.now)/1000)) : 0;
+  const quorumExpires = q.active && !q.used ? expSec+"s" : "—";
+  const quorumExpColor = expSec>0 && expSec<8 ? WARN : MUT;
+
+  const btn = (on,color)=> on ? {border:hexA(color,"77"), bg:hexA(color,"1a"), color} : {border:"#1f3442", bg:"transparent", color:"#9fb2c0"};
+  const bP=btn(s.inj.pressure,WARN), bD=btn(s.inj.drilling,CRIT), bA=btn(s.inj.atmos,WARN), bC=btn(s.inj.conn,CYAN);
+
+  const sevC = { ok:OK, info:CYAN, warn:WARN, crit:CRIT };
+  const log = s.log.map(e=>({ time:e.time, msg:e.msg, color:sevC[e.sev]||MUT, textColor: e.sev==="crit" ? "#f2a59f" : (e.sev==="warn" ? "#e8cd9a" : "#9fb2c0"), k:e.k }));
+
+  return {
+    capsula:"CAPSULA-AZUAGA-01", depth:"2 140 m",
+    nowStr: new Date(s.now).toISOString().slice(11,23)+"Z",
+    mode, modeColor, modeBg, modeBorder, modeDesc, modeAnim,
+    presExt:f(s.presExt,1), presInt:f(s.presInt,2), presPct:clamp(s.presExt/300*100,0,100),
+    presColor: s.anom.pressure ? CRIT : TXT, presDelta:f(s.presExt-s.presInt,0)+" bar",
+    tempInt:f(s.tempInt,1), tempAgua:f(s.tempAgua,1), ruido:f(s.ruido,1), tempPts:pts(s.histTemp,30,56),
+    humedad:f(s.humedad,1), o2:f(s.o2,1), n2:f(s.n2,1), salinidad:f(s.salinidad,1),
+    humPct:clamp(s.humedad/60*100,1,100), humColor: s.anom.atmosphere ? CRIT : (s.humedad>8 ? WARN : OK),
+    atmColor: s.anom.atmosphere ? CRIT : OK, atmState: s.anom.atmosphere ? "ALERTA" : "SELLADA",
+    volt:f(s.volt,1), consumo:Math.round(s.consumo), carga:Math.round(s.carga),
+    cargaColor: s.carga<65 ? WARN : OK,
+    vibAmp:f(s.vibAmp,2), vibFreq:f(s.vibFreq,0), vibBand, vibColor, vibBg, vibBorder, spectrumBars,
+    latencia:Math.round(s.latencia), perdida:Math.round(s.perdida), pulseColor,
+    firmaLabel: s.firmaOK ? "VERIFICADA" : "RECHAZADA", firmaColor: s.firmaOK ? OK : CRIT,
+    dmsLabel, dmsColor, dmsBg, dmsBorder, gracePct, backoffLabel,
+    ackStr: new Date(s.lastAck).toISOString().slice(11,19),
+    nodes, healingMsg, healColor,
+    corrCount:signals, corrCountColor,
+    corrPresColor:sigColor(s.anom.pressure), corrPresState:sigState(s.anom.pressure),
+    corrVibColor:sigColor(s.anom.vibration), corrVibState:sigState(s.anom.vibration),
+    corrAtmColor:sigColor(s.anom.atmosphere), corrAtmState:sigState(s.anom.atmosphere),
+    shredColor, shredSubtitle, shredCountdownStr, shredCardBg, shredBorder,
+    st0c:c0.c, st0b:c0.b, st0bg:c0.bg, st1c:c1.c, st1b:c1.b, st1bg:c1.bg, st2c:c2.c, st2b:c2.b, st2bg:c2.bg,
+    quorumStatus, quorumStatusColor, quorumScope:q.scope, quorumToken:q.token, quorumExpires, quorumExpColor,
+    qs1c:q1.c, qs1b:q1.b, qs1bg:q1.bg, qs2c:q2.c, qs2b:q2.b, qs2bg:q2.bg, qs3c:q3.c, qs3b:q3.b, qs3bg:q3.bg,
+    bPresColor:bP.color, bPresBg:bP.bg, bPresBorder:bP.border,
+    bDrillColor:bD.color, bDrillBg:bD.bg, bDrillBorder:bD.border,
+    bAtmColor:bA.color, bAtmBg:bA.bg, bAtmBorder:bA.border,
+    bConnColor:bC.color, bConnBg:bC.bg, bConnBorder:bC.border,
+    log
+  };
+}
+
+/* ====================== VIEW ====================== */
+function buildHTML(V){
+  const lbl = "font:600 10px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#6b8499";
+  const mono = "'IBM Plex Mono',monospace";
+
+  const specBars = V.spectrumBars.map(b=>
+    `<div style="flex:1;height:${b.h}%;min-height:1px;background:${b.color};border-radius:1px 1px 0 0;transition:height .25s linear"></div>`
+  ).join("");
+
+  const nodeCards = V.nodes.map(n=>`
+    <div style="background:#080f16;border:1px solid ${n.cardBorder};border-radius:4px;padding:12px;display:flex;flex-direction:column;gap:9px;min-width:0">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <span style="font:600 12px/1 ${mono};color:#cdd9e3">${n.id}</span>
+        <span style="font:600 9px/1 ${mono};letter-spacing:.06em;padding:3px 7px;border-radius:3px;color:${n.estadoColor};border:1px solid ${n.estadoColor}">${n.estado}</span>
+      </div>
+      <div><div style="display:flex;justify-content:space-between;font:500 10px/1 ${mono};color:#6b8499"><span>cpu</span><span style="color:${n.cpuColor}">${n.cpu}%</span></div><div style="height:4px;border-radius:2px;background:#101c26;margin-top:4px;overflow:hidden"><div style="height:100%;width:${n.cpu}%;background:${n.cpuColor};border-radius:2px;transition:width .5s ease"></div></div></div>
+      <div style="display:flex;justify-content:space-between;font:500 10px/1 ${mono};color:#6b8499"><span>temp</span><span style="color:#9fb2c0">${n.temp}°C</span></div>
+      <div style="display:flex;align-items:center;gap:6px;border-top:1px solid #14202c;padding-top:8px">
+        <span style="width:6px;height:6px;border-radius:50%;background:${n.attestColor};flex:none"></span>
+        <span style="font:500 9px/1.3 ${mono};color:${n.attestColor}">atest ${n.attest}</span>
+      </div>
+    </div>`).join("");
+
+  const logRows = V.log.map(e=>`
+    <div style="display:flex;gap:8px;font:500 10px/1.45 ${mono};align-items:baseline">
+      <span style="color:#46566a;flex:none">${e.time}</span>
+      <span style="width:5px;height:5px;border-radius:50%;background:${e.color};flex:none;transform:translateY(4px)"></span>
+      <span style="color:${e.textColor};flex:1">${e.msg}</span>
+    </div>`).join("");
+
+  return `
+  <!-- HEADER -->
+  <div class="hdr">
+    <div class="hdr-id">
+      <div style="width:11px;height:11px;border-radius:50%;background:#46d6e6;box-shadow:0 0 12px #46d6e6;animation:pulse 2.4s infinite;flex:none"></div>
+      <div style="min-width:0">
+        <div style="font:700 15px/1 'Space Grotesk',sans-serif;letter-spacing:.04em">${V.capsula}</div>
+        <div style="font:500 10px/1.4 ${mono};color:#6b8499;letter-spacing:.06em;margin-top:3px">SECTOR AZUAGA · PROF. ${V.depth} · CEREBRO AUTÓNOMO v0.3</div>
+      </div>
+    </div>
+    <div class="hdr-mode">
+      <span style="font:600 10px/1 'Space Grotesk',sans-serif;letter-spacing:.16em;color:#6b8499;text-transform:uppercase">Modo</span>
+      <span style="font:700 13px/1 ${mono};letter-spacing:.1em;padding:8px 14px;border-radius:3px;border:1px solid ${V.modeBorder};color:${V.modeColor};background:${V.modeBg}">${V.mode}</span>
+    </div>
+    <div class="hdr-stats">
+      <div style="text-align:right">
+        <div style="font:500 9px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;color:#6b8499;text-transform:uppercase">Pulso superficie</div>
+        <div style="font:600 12px/1.4 ${mono};color:${V.pulseColor};margin-top:3px">${V.latencia} ms · ${V.perdida}% loss</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font:500 9px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;color:#6b8499;text-transform:uppercase">firma_paquete</div>
+        <div style="font:600 12px/1.4 ${mono};color:${V.firmaColor};margin-top:3px">${V.firmaLabel}</div>
+      </div>
+      <div style="text-align:right;min-width:118px">
+        <div style="font:500 9px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;color:#6b8499;text-transform:uppercase">UTC</div>
+        <div style="font:600 12px/1.4 ${mono};color:#cdd9e3;margin-top:3px">${V.nowStr}</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- BODY -->
+  <div class="body">
+    <div class="leftcol">
+
+      <div class="metrics">
+        <div class="card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0">
+          <div style="display:flex;align-items:center;justify-content:space-between;${lbl}"><span>Presión externa</span><span style="font-family:${mono}">bar</span></div>
+          <div style="font:600 30px/1 ${mono};color:${V.presColor}">${V.presExt}</div>
+          <div style="height:5px;border-radius:3px;background:#101c26;overflow:hidden"><div style="height:100%;width:${V.presPct}%;background:${V.presColor};border-radius:3px;transition:width .6s ease"></div></div>
+          <div style="display:flex;justify-content:space-between;font:500 11px/1.3 ${mono};color:#6b8499"><span>int ${V.presInt} bar</span><span>Δ sello ${V.presDelta}</span></div>
+        </div>
+
+        <div class="card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0">
+          <div style="display:flex;align-items:center;justify-content:space-between;${lbl}"><span>Temperatura</span><span style="font-family:${mono}">°C</span></div>
+          <div style="font:600 30px/1 ${mono};color:#cdd9e3">${V.tempInt}<span style="font-size:14px;color:#6b8499"> int</span></div>
+          <svg viewBox="0 0 140 36" preserveAspectRatio="none" style="width:100%;height:34px;display:block"><polyline points="${V.tempPts}" fill="none" stroke="#46d6e6" stroke-width="1.5" vector-effect="non-scaling-stroke"></polyline></svg>
+          <div style="display:flex;justify-content:space-between;font:500 11px/1.3 ${mono};color:#6b8499"><span>agua ${V.tempAgua}°C</span><span>ruido ${V.ruido} dB</span></div>
+        </div>
+
+        <div class="card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0">
+          <div style="display:flex;align-items:center;justify-content:space-between;${lbl}"><span>Atmósfera</span><span style="font-family:${mono};color:${V.atmColor}">${V.atmState}</span></div>
+          <div style="display:flex;flex-direction:column;gap:9px;margin-top:2px">
+            <div><div style="display:flex;justify-content:space-between;font:500 11px/1 ${mono};color:#9fb2c0"><span>humedad rel.</span><span style="color:${V.humColor}">${V.humedad}%</span></div><div style="height:4px;border-radius:2px;background:#101c26;margin-top:4px;overflow:hidden"><div style="height:100%;width:${V.humPct}%;background:${V.humColor};border-radius:2px;transition:width .6s ease"></div></div></div>
+            <div style="display:flex;justify-content:space-between;font:500 11px/1 ${mono};color:#9fb2c0"><span>O₂</span><span>${V.o2} ppm</span></div>
+            <div style="display:flex;justify-content:space-between;font:500 11px/1 ${mono};color:#9fb2c0"><span>N₂ comp.</span><span>${V.n2}%</span></div>
+          </div>
+        </div>
+
+        <div class="card" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0">
+          <div style="display:flex;align-items:center;justify-content:space-between;${lbl}"><span>Energía</span><span style="font-family:${mono}">${V.volt} V</span></div>
+          <div style="font:600 30px/1 ${mono};color:${V.cargaColor}">${V.carga}<span style="font-size:14px;color:#6b8499">%</span></div>
+          <div style="height:5px;border-radius:3px;background:#101c26;overflow:hidden"><div style="height:100%;width:${V.carga}%;background:${V.cargaColor};border-radius:3px;transition:width .6s ease"></div></div>
+          <div style="display:flex;justify-content:space-between;font:500 11px/1.3 ${mono};color:#6b8499"><span>consumo ${V.consumo} W</span><span>salin ${V.salinidad}</span></div>
+        </div>
+      </div>
+
+      <!-- vibration spectrum -->
+      <div class="card" style="padding:14px 18px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#9fb2c0">Vibración · dominio de frecuencia</span>
+            <span style="font:700 10px/1 ${mono};letter-spacing:.08em;padding:4px 9px;border-radius:3px;border:1px solid ${V.vibBorder};color:${V.vibColor};background:${V.vibBg}">${V.vibBand}</span>
+          </div>
+          <div style="font:500 11px/1 ${mono};color:#6b8499">amplitud <span style="color:${V.vibColor}">${V.vibAmp} g</span> · pico <span style="color:${V.vibColor}">${V.vibFreq} Hz</span></div>
+        </div>
+        <div style="position:relative;height:120px;display:flex;align-items:flex-end;gap:2px;border-bottom:1px solid #1a2a38;border-left:1px solid #1a2a38;padding-left:2px">${specBars}</div>
+        <div style="display:flex;justify-content:space-between;font:500 9px/1 ${mono};color:#6b8499;letter-spacing:.04em;flex-wrap:wrap;gap:4px">
+          <span>0 Hz</span><span style="color:#46d6e6">↑ &lt;20 Hz · sismicidad de fondo</span><span style="color:#7d5340">↑ ~950 Hz · banda perforación</span><span>1500 Hz</span>
+        </div>
+      </div>
+
+      <!-- surface pulse / dead-man -->
+      <div class="card" style="padding:14px 18px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <span style="font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#9fb2c0">Pulso superficie · dead-man's switch</span>
+          <span style="font:700 11px/1 ${mono};letter-spacing:.06em;padding:5px 11px;border-radius:3px;border:1px solid ${V.dmsBorder};color:${V.dmsColor};background:${V.dmsBg}">${V.dmsLabel}</span>
+        </div>
+        <div class="pulsegrid">
+          <div><div style="font:500 9px/1 'Space Grotesk',sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#6b8499">Latencia</div><div style="font:600 18px/1.3 ${mono};color:${V.pulseColor}">${V.latencia} ms</div></div>
+          <div><div style="font:500 9px/1 'Space Grotesk',sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#6b8499">Pérdida pkts</div><div style="font:600 18px/1.3 ${mono};color:${V.pulseColor}">${V.perdida}%</div></div>
+          <div><div style="font:500 9px/1 'Space Grotesk',sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#6b8499">Backoff</div><div style="font:600 18px/1.3 ${mono};color:#cdd9e3">${V.backoffLabel}</div></div>
+          <div><div style="font:500 9px/1 'Space Grotesk',sans-serif;letter-spacing:.12em;text-transform:uppercase;color:#6b8499">Último ACK</div><div style="font:600 18px/1.3 ${mono};color:#cdd9e3">${V.ackStr}</div></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <span style="font:500 10px/1 'Space Grotesk',sans-serif;letter-spacing:.1em;text-transform:uppercase;color:#6b8499;flex:none">Ventana gracia</span>
+          <div style="flex:1;height:5px;border-radius:3px;background:#101c26;overflow:hidden"><div style="height:100%;width:${V.gracePct}%;background:#e8b24a;border-radius:3px;transition:width .4s linear"></div></div>
+        </div>
+        <div style="font:500 11px/1.5 ${mono};color:#5d7184;border-left:2px solid #1a2a38;padding-left:10px">Pérdida de señal ≠ ataque. La ausencia de pulso escala a <span style="color:#46d6e6">modo autónomo</span> tras gracia + backoff — nunca dispara defensa por sí sola.</div>
+      </div>
+
+      <!-- nodes -->
+      <div class="card" style="padding:14px 18px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <span style="font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#9fb2c0">Nodos de cómputo · self-healing</span>
+          <span style="font:500 10px/1 ${mono};color:${V.healColor}">${V.healingMsg}</span>
+        </div>
+        <div class="nodegrid">${nodeCards}</div>
+        <div style="font:500 11px/1.5 ${mono};color:#5d7184;border-left:2px solid #1a2a38;padding-left:10px">Migración de carga sólo tras <span style="color:#46e08f">atestación de integridad</span> del nodo destino (hash de binarios/config) — nunca por heartbeat ciego.</div>
+      </div>
+    </div>
+
+    <!-- RIGHT RAIL -->
+    <div class="rightcol">
+
+      <div style="background:${V.modeBg};border:1px solid ${V.modeBorder};border-radius:4px;padding:16px 18px;display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <span style="font:600 10px/1 'Space Grotesk',sans-serif;letter-spacing:.16em;text-transform:uppercase;color:#6b8499">Estado de defensa</span>
+          <span style="width:9px;height:9px;border-radius:50%;background:${V.modeColor};box-shadow:0 0 10px ${V.modeColor};animation:${V.modeAnim}"></span>
+        </div>
+        <div style="font:700 30px/1 'Space Grotesk',sans-serif;letter-spacing:.02em;color:${V.modeColor}">${V.mode}</div>
+        <div style="font:500 12px/1.5 ${mono};color:#9fb2c0">${V.modeDesc}</div>
+      </div>
+
+      <div class="card" style="padding:14px 18px;display:flex;flex-direction:column;gap:11px">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <span style="font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#9fb2c0">Correlación multi-sensor</span>
+          <span style="font:700 12px/1 ${mono};color:${V.corrCountColor}">${V.corrCount}/2</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px">
+          <div style="display:flex;align-items:center;gap:9px"><span style="width:8px;height:8px;border-radius:2px;background:${V.corrPresColor};flex:none"></span><span style="font:500 11px/1 ${mono};color:#9fb2c0;flex:1">presión externa</span><span style="font:500 10px/1 ${mono};color:${V.corrPresColor}">${V.corrPresState}</span></div>
+          <div style="display:flex;align-items:center;gap:9px"><span style="width:8px;height:8px;border-radius:2px;background:${V.corrVibColor};flex:none"></span><span style="font:500 11px/1 ${mono};color:#9fb2c0;flex:1">vibración (firma freq)</span><span style="font:500 10px/1 ${mono};color:${V.corrVibColor}">${V.corrVibState}</span></div>
+          <div style="display:flex;align-items:center;gap:9px"><span style="width:8px;height:8px;border-radius:2px;background:${V.corrAtmColor};flex:none"></span><span style="font:500 11px/1 ${mono};color:#9fb2c0;flex:1">atmósfera interna</span><span style="font:500 10px/1 ${mono};color:${V.corrAtmColor}">${V.corrAtmState}</span></div>
+        </div>
+        <div style="font:500 10px/1.5 ${mono};color:#5d7184;border-top:1px solid #14202c;padding-top:9px">Requiere ≥2 señales independientes en ventana de 8 s + histéresis antes de armar crypto-shredding. Fauna, corrientes y mantenimiento no escalan.</div>
+      </div>
+
+      <div style="background:${V.shredCardBg};border:1px solid ${V.shredBorder};border-radius:4px;padding:14px 18px;display:flex;flex-direction:column;gap:11px">
+        <span style="font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#9fb2c0">Crypto-shredding · claves maestras</span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="flex:1;text-align:center;font:600 9px/1.3 ${mono};padding:7px 4px;border-radius:3px;color:${V.st0c};border:1px solid ${V.st0b};background:${V.st0bg}">DESARMADO</span>
+          <span style="color:#39505f;flex:none">→</span>
+          <span style="flex:1;text-align:center;font:600 9px/1.3 ${mono};padding:7px 4px;border-radius:3px;color:${V.st1c};border:1px solid ${V.st1b};background:${V.st1bg}">ARMADO</span>
+          <span style="color:#39505f;flex:none">→</span>
+          <span style="flex:1;text-align:center;font:600 9px/1.3 ${mono};padding:7px 4px;border-radius:3px;color:${V.st2c};border:1px solid ${V.st2b};background:${V.st2bg}">EJECUTADO</span>
+        </div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between">
+          <span style="font:500 11px/1 ${mono};color:#6b8499">${V.shredSubtitle}</span>
+          <span style="font:700 22px/1 ${mono};color:${V.shredColor}">${V.shredCountdownStr}</span>
+        </div>
+        <div style="font:500 10px/1.5 ${mono};color:#5d7184;border-top:1px solid #14202c;padding-top:9px"><span style="color:#f0584f">Irreversible por diseño (fail-deadly).</span> Alternativa descartada: key-escrow fraccionado en tierra → superficie de ataque adicional. Ver docs/threat-model.md.</div>
+      </div>
+
+      <div class="card" style="padding:14px 18px;display:flex;flex-direction:column;gap:11px">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <span style="font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#9fb2c0">Mantenimiento · quórum M-de-N</span>
+          <span style="font:600 10px/1 ${mono};color:${V.quorumStatusColor}">${V.quorumStatus}</span>
+        </div>
+        <div style="display:flex;gap:8px">
+          <span style="flex:1;text-align:center;font:600 10px/1 ${mono};padding:9px 0;border-radius:3px;border:1px solid ${V.qs1b};color:${V.qs1c};background:${V.qs1bg}">FIRMA 1</span>
+          <span style="flex:1;text-align:center;font:600 10px/1 ${mono};padding:9px 0;border-radius:3px;border:1px solid ${V.qs2b};color:${V.qs2c};background:${V.qs2bg}">FIRMA 2</span>
+          <span style="flex:1;text-align:center;font:600 10px/1 ${mono};padding:9px 0;border-radius:3px;border:1px solid ${V.qs3b};color:${V.qs3c};background:${V.qs3bg}">FIRMA 3</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font:500 10px/1.4 ${mono};color:#6b8499"><span>alcance: ${V.quorumScope}</span><span>token: ${V.quorumToken}</span></div>
+        <div style="display:flex;justify-content:space-between;font:500 10px/1.4 ${mono};color:#6b8499"><span>expira en</span><span style="color:${V.quorumExpColor}">${V.quorumExpires}</span></div>
+        <div style="display:flex;gap:8px;margin-top:2px">
+          <button onclick="reqQuorum()" style="flex:1;cursor:pointer;font:600 10px/1 'Space Grotesk',sans-serif;letter-spacing:.08em;text-transform:uppercase;padding:9px 0;border-radius:3px;border:1px solid #1f3442;background:transparent;color:#9fb2c0">Solicitar token</button>
+          <button onclick="addSig()" style="flex:1;cursor:pointer;font:600 10px/1 'Space Grotesk',sans-serif;letter-spacing:.08em;text-transform:uppercase;padding:9px 0;border-radius:3px;border:1px solid #1f3442;background:transparent;color:#9fb2c0">+ Firmar (1 de 3)</button>
+        </div>
+        <div style="font:500 10px/1.5 ${mono};color:#5d7184;border-top:1px solid #14202c;padding-top:9px">Granular por alcance · tokens de un solo uso con expiración (anti-replay). 2 de 3 firmas independientes desactivan sólo el disparador necesario.</div>
+      </div>
+
+      <div class="card" style="padding:14px 18px;display:flex;flex-direction:column;gap:9px;flex:1 1 auto;min-height:220px">
+        <span style="font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#9fb2c0">Registro de eventos</span>
+        <div style="display:flex;flex-direction:column;gap:6px;overflow-y:auto;max-height:320px">${logRows}</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHAOS CONSOLE -->
+  <div class="chaos">
+    <div style="display:flex;align-items:center;gap:10px;flex:none">
+      <span style="width:8px;height:8px;border-radius:50%;background:#f0584f;animation:blink 1.6s infinite"></span>
+      <span style="font:600 10px/1 'Space Grotesk',sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#6b8499">Consola de caos · simulador del océano</span>
+    </div>
+    <div class="chaos-btns">
+      <button onclick="injPressure()" style="cursor:pointer;font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.04em;padding:10px 15px;border-radius:3px;border:1px solid ${V.bPresBorder};background:${V.bPresBg};color:${V.bPresColor}">⏶ Pico de presión</button>
+      <button onclick="injDrilling()" style="cursor:pointer;font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.04em;padding:10px 15px;border-radius:3px;border:1px solid ${V.bDrillBorder};background:${V.bDrillBg};color:${V.bDrillColor}">⌁ Perforación (vibración)</button>
+      <button onclick="injAtmos()" style="cursor:pointer;font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.04em;padding:10px 15px;border-radius:3px;border:1px solid ${V.bAtmBorder};background:${V.bAtmBg};color:${V.bAtmColor}">≋ Anomalía atmosférica</button>
+      <button onclick="injConn()" style="cursor:pointer;font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.04em;padding:10px 15px;border-radius:3px;border:1px solid ${V.bConnBorder};background:${V.bConnBg};color:${V.bConnColor}">⊘ Pérdida de conectividad</button>
+    </div>
+    <button onclick="resetAll()" style="cursor:pointer;font:600 11px/1 'Space Grotesk',sans-serif;letter-spacing:.08em;text-transform:uppercase;padding:10px 16px;border-radius:3px;border:1px solid #1f3442;background:transparent;color:#6b8499;flex:none">↺ Reiniciar sim</button>
+  </div>`;
+}
+
+function render(){ document.getElementById("app").innerHTML = buildHTML(renderVals()); }
+
+/* ====================== BOOT ====================== */
+logG("ok","sistema en línea · cerebro autónomo arrancado");
+logG("info","validación de firma_paquete activa desde el primer prototipo");
+render();
+setInterval(tick, 900);
+</script>
+</body>
+</html>
