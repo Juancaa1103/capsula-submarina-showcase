@@ -28,6 +28,6 @@ El código completo es **privado y propietario**. Disponible para evaluación
 **bajo acuerdo de confidencialidad (NDA)**.
 
 ## Contacto
-Juan Carlos Morillo — juan.carlos.morillo.munoz@students.thepower.education
+Juan Carlos Morillo Muñoz — momujuanca@gmail.com · [LinkedIn](https://www.linkedin.com/in/juancamomu)
 
 © 2026 Juan Carlos Morillo Muñoz. Todos los derechos reservados. Ver `LICENSE`.

@@ -42,4 +42,4 @@ espectral con FFT, atestación remota real, escalado horizontal del cerebro).
 
 ## Contacto
 
-Juan Carlos Morillo — juan.carlos.morillo.munoz@students.thepower.education
+Juan Carlos Morillo Muñoz — momujuanca@gmail.com · [LinkedIn](https://www.linkedin.com/in/juancamomu)
